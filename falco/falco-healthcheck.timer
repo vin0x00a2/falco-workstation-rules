@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Falco health check every 6 hours
+
+[Timer]
+# First run 5 minutes after boot to give services time to start, then every 6h.
+OnBootSec=5min
+OnUnitActiveSec=6h
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

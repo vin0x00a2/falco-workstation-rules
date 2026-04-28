@@ -1,0 +1,16 @@
+# Logrotate config for Falco's file_output alerts.
+# Deployed to /etc/logrotate.d/falco-alerts
+#
+# Falco runs with `keep_alive: false` in /etc/falco/falco.yaml, so it reopens
+# /var/log/falco/alerts.json on each write. That means we can rotate without
+# signaling the falco-modern-bpf service.
+/var/log/falco/alerts.json {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+    copytruncate
+}

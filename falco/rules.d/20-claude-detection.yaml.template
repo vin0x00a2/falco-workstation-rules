@@ -1,0 +1,54 @@
+# Custom detection rules for Claude Code activity.
+# These are NOT exceptions — they fire on the listed conditions.
+
+# Alert on read access to Claude Code's credentials, config, or settings files.
+# Excludes legitimate Claude Code processes (anchored to known exepaths so a
+# renamed attacker binary cannot inherit the exclusion). Also gated on
+# `trustworthy_exe` so a memfd / overlayfs-upper attacker is not exempted
+# even if their proc.name matches.
+- rule: Read Claude Code Sensitive Config
+  desc: Detect unauthorized access to sensitive Claude Code configuration files (credentials, config, settings)
+  condition: >
+    (evt.type in (open, openat, openat2))
+    and evt.is_open_read = true
+    and (fd.name in (${HOME_DIR}/.claude/.credentials.json,
+                     ${HOME_DIR}/.claude/config.json,
+                     ${HOME_DIR}/.claude/settings.json))
+    and not (trustworthy_exe and (
+                proc.name = "claude"
+                or (proc.name = "rg" and proc.exepath in (/usr/bin/rg, /usr/local/bin/rg))
+                or (proc.name = "ripgrep" and proc.exepath in (/usr/bin/ripgrep, /usr/local/bin/ripgrep))
+                or proc.exepath startswith ${HOME_DIR}/.local/share/claude/versions/
+                or proc.exepath startswith /usr/share/code/
+                or proc.exepath startswith ${HOME_DIR}/.vscode/extensions/anthropic.claude-code-
+                or (proc.pname in (claude, node) and proc.aname[2] = "claude")
+                or proc.name startswith "Bun Pool"))
+  output: >
+    Sensitive Claude Code config file accessed
+    (file=%fd.name process=%proc.name exe=%proc.exepath cmdline=%proc.cmdline user=%user.name container=%container.name)
+  priority: WARNING
+  tags: [host, filesystem, credentials, claude]
+
+# Alert when Claude Code accesses SSH directory.
+# Matches the canonical "claude" binary name AND its alternate proc.name forms:
+#  - "Bun Pool N" worker threads spawned by the bundled Bun runtime
+#  - the version string ("2.1.31") that appears when proc.name is read from the
+#    versioned exe at ${HOME_DIR}/.local/share/claude/versions/<ver>
+#  - "exe" used by the VS Code extension's helper subprocess
+#
+# Note: this rule deliberately fires even on legitimate Claude SSH access — the
+# point is awareness. If Claude itself does this often it should be visible.
+- rule: Claude Code SSH Directory Access
+  desc: Detect Claude Code CLI (incl. Bun workers and VS Code extension) accessing user SSH directory
+  condition: >
+    (evt.type in (open, openat, openat2) or evt.type in (stat, lstat, fstat, statx, newfstatat))
+    and fd.name startswith "${HOME_DIR}/.ssh"
+    and (proc.name = "claude"
+         or proc.name startswith "Bun Pool"
+         or proc.exepath startswith "${HOME_DIR}/.local/share/claude/versions/"
+         or proc.exepath startswith "${HOME_DIR}/.vscode/extensions/anthropic.claude-code-")
+  output: >
+    Claude Code accessed SSH directory
+    (file=%fd.name process=%proc.name exe=%proc.exepath cmdline=%proc.cmdline user=%user.name)
+  priority: CRITICAL
+  tags: [host, filesystem, ssh, claude]

@@ -1,0 +1,11 @@
+# Workstation-specific Falco config overrides
+# Deployed to /etc/falco/config.d/falco.workstation.yaml
+#
+# Replaces suggested_output (which appends container/k8s fields) with a
+# minimal set of fields relevant to a bare-metal Linux workstation.
+# Suppresses: container_id, container_name, container_image_repository,
+#             container_image_tag, k8s_pod_name, k8s_ns_name
+
+append_output:
+  - suggested_output: false
+    extra_output: "exe=%proc.exepath parent=%proc.pname gparent=%proc.aname[2]"

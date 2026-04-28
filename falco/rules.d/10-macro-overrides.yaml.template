@@ -1,0 +1,91 @@
+# Macro overrides — extend upstream Falco macros with workstation context.
+#
+# Every override below is gated on `trustworthy_exe` so a renamed-and-dropped
+# attacker binary cannot ride into the exception list by matching one of the
+# allowed proc.names.
+
+# Allow Chrome, VS Code, dev tooling, and APT QUIC/HTTP3 UDP traffic.
+# The upstream macro only checks fd.port; we extend it to also allow known
+# desktop processes and developer tools on any UDP port.
+- macro: expected_udp_traffic
+  condition: >
+    fd.port in (expected_udp_ports)
+    or (trustworthy_exe and (
+         proc.name in (chrome, Chrome_ChildIOT, code, NetworkManager, chronyd, chronyc, freshclam,
+                       opencode, claude, curl, python, python3, RequestServer,
+                       iptables, fwupdmgr, update-manager, check-new-relea, cargo, cmake, vcpkg)
+         or proc.name startswith "Bun Pool"
+         or (proc.name = "pool-/usr/bin/f" and proc.exepath = "/usr/bin/fwupdmgr")
+         or (proc.name = "https" and proc.exepath = "/usr/lib/apt/methods/http")))
+
+# Chrome and VS Code sandbox legitimately use setuid/setgid via chmod.
+# dpkg and chmod-from-postinst restore suid bits during package install/upgrade
+# (e.g. ssh-agent, polkit-agent-helper-1, pkexec, /var/lib/libuuid).
+# We require chmod's exepath AND a dpkg ancestor to avoid trusting a renamed
+# attacker binary that happens to be parented by a process named "polkitd.postins".
+- macro: user_known_set_setuid_or_setgid_bit_conditions
+  condition: >
+    trustworthy_exe and (
+        proc.name in (chrome, code, dpkg)
+        or (proc.exepath = "/usr/bin/chmod"
+            and proc.pname in (openssh-client., uuid-runtime.po, polkitd.postins, pkexec.postinst)
+            and proc.aname[2] = "dpkg"))
+
+# Known daemons that legitimately call setuid as non-root.
+# Excluded from the trust gate intentionally: this rule fires on syscall-level
+# setuid (not exec), so is_exe_from_memfd / is_exe_upper_layer can apply to
+# the *current* binary even for legitimate daemons in some edge cases. The
+# proc.exepath constraints below are the primary defense.
+- macro: user_known_non_sudo_setuid_conditions
+  condition: >
+    user.name=root
+    or (proc.exepath in (/usr/sbin/lightdm, /usr/bin/freshclam,
+                         /usr/sbin/dnsmasq, /usr/sbin/chronyd))
+
+# snap-confine and libvirtd legitimately change thread namespaces.
+- list: user_known_change_thread_namespace_binaries
+  items: [crio, multus, snap-confine, libvirtd, rpc-libvirtd]
+
+# VS Code crashpad handler legitimately uses PTRACE for crash reporting.
+- list: known_ptrace_binaries
+  items: [chrome_crashpad]
+
+# snap-confine and libvirtd legitimately load BPF programs.
+- list: bpf_profiled_binaries
+  items: [falco, bpftool, systemd, snap-confine, libvirtd]
+
+# google-chrome cron.daily atomically replaces /etc/apt/sources.list.d/google-chrome.sources
+# via mv (write tmp + rename). Also covers `tee` writes to APT sources via sudo.
+- macro: user_known_update_package_registry
+  condition: >
+    trustworthy_exe and (
+        (proc.name = "mv" and proc.pname = "google-chrome" and proc.aname[2] = "run-parts")
+        or (proc.name = "google-chrome" and proc.pname = "run-parts")
+        or (proc.name in (tee, vi, vim, vim.basic, nano, nvim) and proc.pname = "sudo"
+            and (fd.name startswith "/etc/apt/sources.list.d/"
+                 or fd.name startswith "/etc/apt/sources.list")))
+
+# Allow `dig` and `tcpdump` when run interactively from the user's shell.
+# The upstream rule fires on any spawn of these tools on the host.
+- macro: user_known_network_tool_activities
+  condition: >
+    trustworthy_exe and (
+        (proc.exepath in (/usr/bin/dig, /usr/sbin/dig) and proc.pname = "bash")
+        or (proc.exepath = "/usr/bin/tcpdump" and proc.pname = "sudo"))
+
+# `rm -f /usr/bin/code` from the VS Code package's postrm during apt upgrade.
+# proc.pname is the truncated "code.postrm". We require dpkg in the ancestry to
+# avoid whitelisting any rm of /usr/bin/code from a user shell.
+- macro: user_known_modify_bin_dir_activities
+  condition: >
+    trustworthy_exe
+    and proc.exepath = "/usr/bin/rm"
+    and fd.name = "/usr/bin/code"
+    and (proc.pname = "code.postrm" or proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg")
+
+# Xorg truncates its own log on restart - not log tampering.
+- macro: allowed_clear_log_files
+  condition: >
+    trustworthy_exe
+    and proc.exepath = "/usr/bin/Xorg"
+    and fd.name startswith "/var/log/Xorg"

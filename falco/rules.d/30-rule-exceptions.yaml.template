@@ -1,0 +1,247 @@
+# Per-rule exception overrides for upstream Falco rules.
+#
+# Each exception requires proc.is_exe_from_memfd=false AND
+# proc.is_exe_upper_layer=false in addition to its proc.name / proc.pname /
+# fd.name match. This means a renamed-and-dropped attacker binary cannot
+# match an allow-list entry just by sharing a process name with a trusted
+# program — the kernel-tracked exec source has to be a regular on-disk file
+# from the lower layer.
+#
+# Exception fields/comps/values structure:
+#   - First two columns are always [proc.is_exe_from_memfd, proc.is_exe_upper_layer]
+#     pinned to [false, false].
+#   - Remaining columns are the actual match.
+
+# ---------------------------------------------------------------------------
+# Read sensitive file untrusted — desktop auth components
+# ---------------------------------------------------------------------------
+# Allow legitimate desktop authentication processes to read PAM config files.
+# These processes need PAM access for screen locking and privilege escalation.
+# NOTE: lightdm reading /etc/shadow is intentionally NOT excepted here.
+- rule: Read sensitive file untrusted
+  override:
+    exceptions: append
+  exceptions:
+    - name: i3lock_pam_access
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, contains]
+      values:
+        - [false, false, /usr/bin/i3lock, pam.d/i3lock]
+        - [false, false, /usr/bin/i3lock, pam.d/common-auth]
+        - [false, false, /usr/bin/i3lock, pam.d/common-account]
+        - [false, false, /usr/bin/i3lock, pam.d/common-password]
+        - [false, false, /usr/bin/i3lock, pam.d/common-session]
+        - [false, false, /usr/bin/i3lock, pam.d/common-session-noninteractive]
+        - [false, false, /usr/bin/i3lock, pam.d/other]
+        - [false, false, /usr/bin/i3lock, pam.d/login]
+    - name: xfce4_screensaver_pam_access
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, /usr/libexec/xfce4-screensaver-dialog, /etc/pam.d/]
+    - name: pkexec_pam_access
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, /usr/bin/pkexec, /etc/pam.d/]
+    - name: lightdm_pam_access
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, /usr/sbin/lightdm, /etc/pam.d/]
+    - name: systemd_executor_pam_access
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, /usr/lib/systemd/systemd-executor, /etc/pam.d/]
+
+# ---------------------------------------------------------------------------
+# Write below etc — administrative config edits
+# ---------------------------------------------------------------------------
+- rule: Write below etc
+  override:
+    exceptions: append
+  exceptions:
+    # vim/nano editing managed config dirs via sudo
+    - name: admin_managed_config_edits
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, in, =, startswith]
+      values:
+        - [false, false, [vi, vim, vim.basic, nano, nvim], sudo, /etc/falco/]
+        - [false, false, [vi, vim, vim.basic, nano, nvim], sudo, /etc/falcosidekick/]
+        - [false, false, [vi, vim, vim.basic, nano, nvim], sudo, /etc/systemd/]
+        - [false, false, [vi, vim, vim.basic, nano, nvim], sudo, /etc/updatedb]
+        - [false, false, [vi, vim, vim.basic, nano, nvim], sudo, /etc/.updatedb]
+    # virt-aa-helper writes AppArmor profiles for libvirt VMs
+    - name: libvirt_apparmor_profiles
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, startswith]
+      values:
+        - [false, false, virt-aa-helper, libvirtd, /etc/apparmor.d/libvirt/]
+    # google-chrome daily cron updates its APT GPG key
+    - name: chrome_apt_gpg_key
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, =]
+      values:
+        - [false, false, google-chrome, /etc/apt/trusted.gpg.d/google-chrome.gpg]
+    # google-chrome cron.daily script rewrites /etc/default/google-chrome via
+    # `sed -i` (creates a temp /etc/default/sedXXXXXX file).
+    - name: chrome_cron_default_rewrite
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, startswith]
+      values:
+        - [false, false, sed, google-chrome, /etc/default/sed]
+    # The same chrome cron also re-fetches the GPG key via `sh -c`.
+    - name: chrome_cron_gpg_via_sh
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, "proc.name", "proc.aname[2]", "fd.name"]
+      comps: [=, =, =, =, =]
+      values:
+        - [false, false, sh, google-chrome, /etc/apt/trusted.gpg.d/google-chrome.gpg]
+    # cp / install deploying falco rules and configs via sudo (apply-rules.sh).
+    - name: admin_falco_rules_deploy
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, in, =, startswith]
+      values:
+        - [false, false, [cp, install], sudo, /etc/falco/]
+        - [false, false, [cp, install], sudo, /etc/falcosidekick/]
+        - [false, false, [cp, install], sudo, /etc/systemd/system/falcosidekick.service.d/]
+        - [false, false, [cp, install], sudo, /etc/logrotate.d/]
+    # apply-rules.sh writes /etc/falco-secrets.env (mode 0600 root:root).
+    - name: admin_falco_secrets_env
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, =]
+      values:
+        - [false, false, install, sudo, /etc/falco-secrets.env]
+    # NetworkManager writes /etc/netplan/*.yaml when wifi/wired connections change.
+    - name: networkmanager_netplan_writes
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, startswith]
+      values:
+        - [false, false, NetworkManager, systemd, /etc/netplan/]
+    # lightdm-gtk-greeter writes its own config when greeter appearance changes.
+    - name: lightdm_gtk_greeter_config
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, =]
+      values:
+        - [false, false, lightdm-gtk-gre, /etc/lightdm/lightdm-gtk-greeter.conf]
+    # adoptium ca-certificates package install rewrites the trust store.
+    - name: adoptium_trust_extract
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, trust, /etc/ssl/certs/adoptium/cacerts.]
+
+# ---------------------------------------------------------------------------
+# Read ssh information — keyring daemon + tmpfiles cleanup
+# ---------------------------------------------------------------------------
+- rule: Read ssh information
+  override:
+    exceptions: append
+  exceptions:
+    - name: gnome_keyring_ssh_agent
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath]
+      comps: [=, =, =]
+      values:
+        - [false, false, /usr/bin/gnome-keyring-daemon]
+    # systemd-tmpfiles --clean walks /root/.ssh during periodic cleanup.
+    - name: systemd_tmpfiles_clean
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, fd.name]
+      comps: [=, =, =, =]
+      values:
+        - [false, false, /usr/bin/systemd-tmpfiles, /root/.ssh]
+
+# ---------------------------------------------------------------------------
+# Write below root — VM filesystem & misc tmp files
+# ---------------------------------------------------------------------------
+- rule: Write below root
+  override:
+    exceptions: append
+  exceptions:
+    - name: less_pager_history
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, less, /root/.lessh]
+    # virtiofsd serving VM filesystem via virtio-fs.
+    # vring_worker is the threadname of virtiofsd's worker threads — same exepath.
+    - name: virtiofsd_vm_filesystem
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath]
+      comps: [=, =, =]
+      values:
+        - [false, false, /usr/libexec/virtiofsd]
+    # vim swap files when editing files in /root via sudo.
+    - name: vim_swap_files_root
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, in, =, startswith]
+      values:
+        - [false, false, [vi, vim, vim.basic], bash, /root/.]
+    # chkrootkit daily cron sends alert mail via bsd-mailx.
+    - name: chkrootkit_dead_letter
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, =]
+      values:
+        - [false, false, mail, chkrootkit-dail, /root/dead.letter]
+    # htop run as root writes its config via tmp-then-rename.
+    - name: htop_root_config
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, htop, /root/.config/htop/htoprc.tmp.]
+    # lightdm-gtk-greeter writes /root/.local/share/recently-used.xbel.
+    - name: lightdm_greeter_recently_used
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, fd.name]
+      comps: [=, =, =, startswith]
+      values:
+        - [false, false, lightdm-gtk-gre, /root/.local/share/recently-used.xbel]
+    # apparmor_parser commits profiles via /sys/kernel/security/apparmor/.replace
+    # (Falco reports as <UNKNOWN> ending in `.replace`).
+    - name: apparmor_parser_replace
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath]
+      comps: [=, =, =]
+      values:
+        - [false, false, /usr/sbin/apparmor_parser]
+    # systemd-udevd writing under /sys for device events.
+    - name: systemd_udevd_sys
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath]
+      comps: [=, =, in]
+      values:
+        - [false, false, [/lib/systemd/systemd-udevd, /usr/lib/systemd/systemd-udevd]]
+
+# ---------------------------------------------------------------------------
+# Write below monitored dir — admin package installs
+# ---------------------------------------------------------------------------
+- rule: Write below monitored dir
+  override:
+    exceptions: append
+  exceptions:
+    - name: admin_local_bin_install
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, startswith]
+      values:
+        - [false, false, tar, sudo, /usr/local/bin/]
+
+# ---------------------------------------------------------------------------
+# Privilege escalation via env vars — firmware updates
+# ---------------------------------------------------------------------------
+- rule: Potential Local Privilege Escalation via Environment Variables Misuse
+  override:
+    exceptions: append
+  exceptions:
+    - name: fwupd_gpg_firmware_verification
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname]
+      comps: [=, =, in, in]
+      values:
+        - [false, false, [gpg, gpgsm, gpgconf, fwupd], [fwupd, gpg, gpgconf, systemd]]
+
+# ---------------------------------------------------------------------------
+# Schedule cron jobs — package management
+# ---------------------------------------------------------------------------
+- rule: Schedule Cron Jobs
+  override:
+    exceptions: append
+  exceptions:
+    - name: dpkg_package_cron_install
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name]
+      comps: [=, =, in]
+      values:
+        - [false, false, [dpkg, crontab]]

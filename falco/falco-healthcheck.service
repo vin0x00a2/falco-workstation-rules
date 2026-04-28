@@ -1,0 +1,34 @@
+[Unit]
+Description=Falco health check (verifies services + alert pipeline freshness)
+After=falco-modern-bpf.service falcosidekick.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/falco-healthcheck
+# Don't fail the systemd unit just because the check itself reports a problem;
+# it logs to journal and posts to Discord on its own.
+SuccessExitStatus=0 1
+
+# Hardening — this script runs as root and reads a webhook secret. Lock it
+# down to the minimum it needs: read /etc/falco-secrets.env, stat the alerts
+# file, query systemd, hit a localhost HTTP endpoint, and POST to Discord.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=

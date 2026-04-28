@@ -1,0 +1,19 @@
+# Trust primitives — used as a guard on every other exception in this repo.
+#
+# `trustworthy_exe` excludes binaries that match one of two attacker-favorite
+# patterns even if their proc.name / proc.exepath would otherwise be allowed
+# by an exception:
+#
+#   - is_exe_from_memfd: the binary was loaded from an in-memory fd
+#     (memfd_create + execveat). Classic fileless-malware technique.
+#   - is_exe_upper_layer: the binary lives in an overlayfs upper layer
+#     (i.e., dropped into the running system rather than baked into a package).
+#
+# This is NOT a complete defense — an attacker who tampered with a binary at
+# install time and waited will pass this check. But it kills the trivial
+# drop-and-exec bypass against a renamed payload, which is what most
+# commodity malware actually does.
+- macro: trustworthy_exe
+  condition: >
+    proc.is_exe_from_memfd = false
+    and proc.is_exe_upper_layer = false

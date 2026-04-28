@@ -1,0 +1,20 @@
+# Local secrets — never commit
+falco/.env
+**/.env
+
+# Claude Code local permissions / settings (machine-specific paths, usernames)
+.claude/
+
+# Falco alert archives — large, contain sensitive workstation telemetry
+falco/alerts.json
+falco/alerts*.json
+**/*.log
+
+# Rendered output from apply-rules.sh (just in case it leaks into the tree)
+**/*.rendered
+**/*.rendered.yaml
+
+# Editor / OS noise
+*.swp
+*.swo
+.DS_Store

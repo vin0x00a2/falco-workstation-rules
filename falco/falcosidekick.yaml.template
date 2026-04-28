@@ -1,0 +1,7 @@
+listenaddress: "127.0.0.1"
+
+# Discord webhook URL is provided via systemd EnvironmentFile (DISCORD_WEBHOOKURL).
+# It is intentionally NOT stored here so this deployed file contains no secrets.
+# See apply-rules.sh and the README for setup.
+discord:
+  minimumpriority: "informational"    # forward everything info+ (verbose; bump to warning to quiet down)
