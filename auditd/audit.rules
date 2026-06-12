@@ -1,0 +1,101 @@
+# Workstation auditd rules — fallback context for Falco visibility gaps.
+#
+# Deployed to /etc/audit/rules.d/falco-fallback.rules and loaded with augenrules.
+# Designed to record the high-value events Falco sometimes misses (under buffer
+# pressure) without flooding the audit log on a desktop workstation.
+#
+# Pivot from a Falco alert with `auditd` populated:
+#   sudo ausearch -k chmod_setid -ts recent
+#   sudo ausearch -k exec_suspicious -ts recent
+#
+# To reload after edits:  sudo augenrules --load && sudo systemctl restart auditd
+
+## --- Reset -----------------------------------------------------------------
+-D
+
+## --- Buffer / failure mode -------------------------------------------------
+# 8192 backlog is plenty for a workstation; bigger wastes memory.
+-b 8192
+# 1 = printk on full buffer (don't panic, don't silently drop).
+-f 1
+
+## --- SUID/SGID bit changes -------------------------------------------------
+# The reason this file exists: the Falco "Set Setuid or Setgid bit" rule fires
+# on these syscalls and sometimes can't resolve the process. auditd will.
+-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F a1&06000 -k chmod_setid
+-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F a1&06000 -k chmod_setid
+
+## --- Privilege escalation --------------------------------------------------
+# setuid/setgid syscall (not the bit, the actual identity change).
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -k priv_change
+-a always,exit -F arch=b32 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -k priv_change
+
+## --- Sensitive file writes -------------------------------------------------
+# Catches the same surface as Falco's "Write below etc" but with pid/comm
+# even when Falco misses the open.
+-w /etc/passwd     -p wa -k id_files
+-w /etc/shadow     -p wa -k id_files
+-w /etc/group      -p wa -k id_files
+-w /etc/gshadow    -p wa -k id_files
+-w /etc/sudoers    -p wa -k id_files
+-w /etc/sudoers.d/ -p wa -k id_files
+-w /etc/ssh/sshd_config -p wa -k sshd_config
+-w /root/.ssh/             -p wa -k root_ssh
+-w ${HOME_DIR}/.ssh/       -p wa -k user_ssh
+
+## --- Kernel module loads ---------------------------------------------------
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kernel_modules
+
+## --- Execution lineage -----------------------------------------------------
+# Every exec on the system. Volume: ~10-50k records/day on a desktop.
+# This is the single highest-value forensic signal — when something
+# else flags a timestamp, this answers "what was running then".
+-a always,exit -F arch=b64 -S execve,execveat -k exec
+-a always,exit -F arch=b32 -S execve,execveat -k exec
+
+## --- Persistence paths -----------------------------------------------------
+# Cron, systemd units, desktop autostart, shell rc files. Anything that
+# survives reboot. Low volume on a stable workstation.
+-w /etc/cron.d/             -p wa -k persistence
+-w /etc/cron.daily/         -p wa -k persistence
+-w /etc/cron.hourly/        -p wa -k persistence
+-w /etc/cron.weekly/        -p wa -k persistence
+-w /etc/cron.monthly/       -p wa -k persistence
+-w /etc/crontab             -p wa -k persistence
+-w /var/spool/cron/         -p wa -k persistence
+-w /etc/systemd/system/     -p wa -k persistence
+-w /etc/systemd/user/       -p wa -k persistence
+-w /usr/lib/systemd/system/ -p wa -k persistence
+-w ${HOME_DIR}/.config/systemd/  -p wa -k persistence
+-w ${HOME_DIR}/.config/autostart/ -p wa -k persistence
+-w ${HOME_DIR}/.bashrc      -p wa -k persistence
+-w ${HOME_DIR}/.bash_profile -p wa -k persistence
+-w ${HOME_DIR}/.profile     -p wa -k persistence
+-w ${HOME_DIR}/.zshrc       -p wa -k persistence
+
+## --- PAM / NSS -------------------------------------------------------------
+# Backdooring auth lives here.
+-w /etc/pam.d/         -p wa -k pam
+-w /etc/security/      -p wa -k pam
+-w /etc/nsswitch.conf  -p wa -k pam
+
+## --- Dynamic linker hijacking ----------------------------------------------
+# ld.so.preload is a classic rootkit foothold — nothing legitimate writes
+# to it. Treat any record here as worth investigating immediately.
+-w /etc/ld.so.conf     -p wa -k libs
+-w /etc/ld.so.conf.d/  -p wa -k libs
+-w /etc/ld.so.preload  -p wa -k libs_preload
+
+## --- Audit subsystem tamper detection --------------------------------------
+# Catches an attacker trying to clean up after themselves.
+-w /var/log/audit/  -p wa -k audit_log_tamper
+-w /etc/audit/      -p wa -k audit_config
+-w /sbin/auditctl   -p x  -k audit_tools
+-w /sbin/auditd     -p x  -k audit_tools
+-w /usr/sbin/auditctl -p x -k audit_tools
+-w /usr/sbin/auditd   -p x -k audit_tools
+
+## --- Make config immutable -------------------------------------------------
+# Last rule. After this, only a reboot can reload audit rules — protects against
+# `auditctl -D` from a compromised root process. Comment out during tuning.
+# -e 2

@@ -1,0 +1,26 @@
+# Logrotate config for /var/log/audit/audit.log
+#
+# Deployed to /etc/logrotate.d/audit. Mirrors the Falco logrotate config:
+# weekly rotation, 12 generations, compressed, delaycompress so the most
+# recent rotation stays plain-text for quick grep.
+#
+# Requires `max_log_file_action = IGNORE` in /etc/audit/auditd.conf so
+# auditd doesn't fight logrotate over file ownership.
+#
+# The postrotate `service auditd rotate` tells auditd to reopen its log
+# file handle after logrotate moves audit.log — without it, auditd keeps
+# writing to the moved (now compressed-on-next-run) file and the new
+# audit.log stays empty.
+
+/var/log/audit/audit.log {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+    postrotate
+        /sbin/service auditd rotate > /dev/null 2>&1 || true
+    endscript
+}
