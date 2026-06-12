@@ -1,0 +1,132 @@
+# Informational mirrors of suppressed-but-noteworthy events.
+#
+# Rules in this file fire at INFORMATIONAL on the *same* conditions that the
+# matching exception/macro override in 10/20/30-*.yaml suppresses at WARNING.
+# The intent is to keep a forensic trail in /var/log/falco/alerts.json for
+# legit patterns (package installs, integrity scans, snap helpers) without
+# paging through Discord. falcosidekick is configured to forward only
+# warning+ to Discord, so these stay local.
+#
+# If a pattern here ever needs to be re-investigated, grep the local log:
+#   sudo jq -c 'select(.priority=="Informational")' /var/log/falco/alerts.json
+#
+# Each rule is gated on `trustworthy_exe` so a memfd / upper-layer attacker
+# binary cannot impersonate the legit pattern just by matching proc.name.
+
+# ---------------------------------------------------------------------------
+# AIDE daily integrity check
+# ---------------------------------------------------------------------------
+# Mirrors the suppression of: Read ssh information, Read Claude Code
+# Sensitive Config when /usr/bin/aide runs as `_aide` under dailyaidecheck.
+- rule: AIDE Daily Integrity Scan (informational)
+  desc: AIDE walked sensitive paths during its scheduled daily integrity scan
+  condition: >
+    (evt.type in (open, openat, openat2))
+    and evt.is_open_read = true
+    and trustworthy_exe
+    and proc.exepath = "/usr/bin/aide"
+    and proc.pname = "dailyaidecheck"
+    and user.name = "_aide"
+    and (fd.name startswith "${HOME_DIR}/.ssh"
+         or fd.name startswith "/root/.ssh"
+         or fd.name startswith "${HOME_DIR}/.claude/")
+  output: >
+    AIDE integrity scan read sensitive path
+    (file=%fd.name proc=%proc.name exe=%proc.exepath user=%user.name)
+  priority: INFORMATIONAL
+  tags: [host, filesystem, aide, known_good]
+
+# ---------------------------------------------------------------------------
+# rkhunter shadow scan
+# ---------------------------------------------------------------------------
+# Mirrors the suppression of: Read sensitive file untrusted when rkhunter
+# greps /etc/shadow during its daily scan.
+- rule: rkhunter Shadow Scan (informational)
+  desc: rkhunter daily scan read /etc/shadow looking for empty-password entries
+  condition: >
+    (evt.type in (open, openat, openat2))
+    and evt.is_open_read = true
+    and trustworthy_exe
+    and proc.name = "grep"
+    and proc.pname = "rkhunter"
+    and fd.name = "/etc/shadow"
+  output: >
+    rkhunter scanned /etc/shadow
+    (proc=%proc.name parent=%proc.pname cmdline=%proc.cmdline user=%user.name)
+  priority: INFORMATIONAL
+  tags: [host, filesystem, rkhunter, known_good]
+
+# ---------------------------------------------------------------------------
+# Postfix postinst (package install/upgrade)
+# ---------------------------------------------------------------------------
+# Mirrors the suppression of: Set Setuid or Setgid bit, Write below etc,
+# Modify binary dirs when postfix's postinst runs under dpkg. We log this
+# at INFORMATIONAL because package-install setuid/binary changes are exactly
+# the kind of supply-chain event you want a record of, even when expected.
+- rule: Postfix Postinst Filesystem Changes (informational)
+  desc: postfix.postins (debconf-driven) modified setuid bits or system files
+  condition: >
+    evt.type in (chmod, fchmod, fchmodat, openat, openat2, unlinkat)
+    and trustworthy_exe
+    and proc.pname = "postfix.postins"
+    and (proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg" or proc.aname[4] = "dpkg")
+    and (
+      (proc.exepath in (/usr/bin/chmod, /usr/bin/dpkg-statoverride)
+       and evt.type in (chmod, fchmod, fchmodat))
+      or (proc.exepath = "/usr/bin/cp" and fd.name startswith "/etc/postfix/")
+      or (proc.exepath = "/usr/bin/rm"
+          and (evt.arg.name startswith "/usr/sbin/postfix"
+               or evt.arg.name = "/usr/sbin/postconf.postfix"
+               or evt.arg.path startswith "/usr/sbin/postfix"
+               or evt.arg.path = "/usr/sbin/postconf.postfix"))
+    )
+  output: >
+    Postfix postinst filesystem change
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline target=%fd.name evt=%evt.type args=%evt.args)
+  priority: INFORMATIONAL
+  tags: [host, package_install, postfix, known_good]
+
+# ---------------------------------------------------------------------------
+# Snap desktop-launch LD_PRELOAD helpers
+# ---------------------------------------------------------------------------
+# Mirrors the suppression of: LD_PRELOAD Execution when /usr/bin helpers are
+# spawned by a snap's desktop-launch wrapper (which sits under /snap/) with
+# bindtextdomain.so still in the env.
+- rule: Snap Desktop-Launch Helper Exec (informational)
+  desc: Helper exec'd from a snap wrapper with LD_PRELOAD inherited from the snap env
+  condition: >
+    spawned_process
+    and proc.env contains "LD_PRELOAD="
+    and trustworthy_exe
+    and not proc.exepath startswith "/snap/"
+    and not proc.exepath startswith "/usr/lib/snapd/"
+    and (proc.aexepath[1] startswith "/snap/" or proc.aexepath[2] startswith "/snap/")
+  output: >
+    Snap helper exec with inherited LD_PRELOAD
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname user=%user.name)
+  priority: INFORMATIONAL
+  tags: [host, process, snap, ld_preload, known_good]
+
+# ---------------------------------------------------------------------------
+# firmware-updater snap launch chain
+# ---------------------------------------------------------------------------
+# Mirrors the dedicated carve-out for the firmware-updater snap. snap-confine
+# sets SNAP_NAME=firmware-updater before entering its mount namespace, where
+# is_exe_upper_layer flips true for /usr/bin helpers — so trustworthy_exe is
+# deliberately NOT required here. Instead we gate on the snap-set env var
+# plus a tight exepath/parent allowlist. Mirrors the LD_PRELOAD Execution
+# suppression in 50-memory-injection.yaml.
+- rule: firmware-updater Snap Launch (informational)
+  desc: firmware-updater snap launcher or helpers exec'd with LD_PRELOAD set
+  condition: >
+    spawned_process
+    and proc.env contains "LD_PRELOAD="
+    and proc.env contains "SNAP_NAME=firmware-updater"
+    and proc.exepath in (/usr/bin/ln, /usr/bin/mkdir, /usr/bin/dash)
+    and (proc.pname in (desktop-launch, launch-firmware, sh, panel-1-whisker)
+         or proc.aname[1] = "snap.firmware-updat")
+  output: >
+    firmware-updater snap helper exec with LD_PRELOAD
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname user=%user.name)
+  priority: INFORMATIONAL
+  tags: [host, process, snap, firmware-updater, ld_preload, known_good]

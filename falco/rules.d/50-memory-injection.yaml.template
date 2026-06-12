@@ -1,0 +1,188 @@
+# Memory-resident threat detection rules.
+#
+# Catches the standard MITRE ATT&CK in-memory IoCs:
+#   T1620          - Reflective Code Loading (memfd_create execution)
+#   T1055          - Process Injection (write to /proc/<pid>/mem)
+#   T1055.008      - Ptrace System Calls (PTRACE_POKE* injection)
+#   T1055.002      - Portable Executable Injection (RWX mprotect flip)
+#   T1574.006      - Hijack Execution Flow: LD_PRELOAD
+#   T1106          - Native API (suspicious BPF program load)
+#
+# All rules are gated on `trustworthy_exe` for the *target* / actor where it
+# makes sense, but the trust gate is intentionally relaxed on the calling
+# process for memfd-exec rules (the whole point is to catch things running
+# from non-disk-backed memory, where trustworthy_exe = false).
+
+# ---------------------------------------------------------------------------
+# T1620 — Reflective Code Loading via memfd_create
+# ---------------------------------------------------------------------------
+# Catches `execve` of a file descriptor obtained via memfd_create — the
+# canonical "fileless execution" pattern. proc.is_exe_from_memfd is a
+# Falco field set when the kernel saw the exec source as an anonymous
+# memfd inode rather than a regular file.
+#
+# Whitelist: snap-confine and a few build tools legitimately use memfd
+# for security-sensitive temp files. Each whitelist entry is scoped to a
+# specific exepath so a renamed attacker binary cannot ride the exception.
+- rule: Memfd Execution
+  desc: Process executed from an anonymous memfd_create file descriptor (fileless execution)
+  condition: >
+    spawned_process
+    and proc.is_exe_from_memfd = true
+    and not (
+        proc.exepath startswith "/snap/"
+        or proc.exepath = "/usr/lib/snapd/snap-confine"
+        or proc.pname = "snap-confine"
+        or (proc.pname = "systemd" and proc.exepath startswith "/usr/lib/systemd/"))
+  output: >
+    Process executed from memfd (fileless execution)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname gparent=%proc.aname[2] user=%user.name pid=%proc.pid)
+  priority: CRITICAL
+  tags: [host, process, mitre_defense_evasion, T1620, memfd]
+
+# ---------------------------------------------------------------------------
+# T1055 — Process Injection: write to /proc/<pid>/mem
+# ---------------------------------------------------------------------------
+# Writing to another process's /proc/<pid>/mem is the classic process-
+# injection primitive. Legitimate users: gdb, strace, lldb, perf, kpatch.
+- rule: Process Memory Write Via Procfs
+  desc: Process opened /proc/<pid>/mem for writing (process injection primitive)
+  condition: >
+    (evt.type in (open, openat, openat2))
+    and evt.is_open_write = true
+    and fd.name glob "/proc/*/mem"
+    and not (trustworthy_exe and (
+        proc.name in (gdb, lldb, lldb-server, strace, ltrace, perf, criu, kpatch, kdump)
+        or proc.exepath in (/usr/bin/gdb, /usr/bin/lldb, /usr/bin/strace, /usr/bin/ltrace, /usr/bin/perf, /usr/sbin/criu)))
+  output: >
+    Process memory write via procfs (possible process injection)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline target=%fd.name user=%user.name pid=%proc.pid)
+  priority: CRITICAL
+  tags: [host, process, mitre_defense_evasion, T1055, injection]
+
+# ---------------------------------------------------------------------------
+# T1055.008 — ptrace injection
+# ---------------------------------------------------------------------------
+# PTRACE_POKETEXT (4), PTRACE_POKEDATA (5), and PTRACE_POKEUSER (6) all write
+# into a tracee's address space. Not commonly used by debuggers in modern
+# workflows (which use /proc/<pid>/mem), so any usage warrants attention.
+#
+# Falco exposes the ptrace request as evt.arg.request — values:
+#   POKETEXT=4, POKEDATA=5, POKEUSER=6
+- rule: Ptrace Memory Injection
+  desc: ptrace(PTRACE_POKE*) syscall — writes data into tracee's memory (process injection primitive)
+  condition: >
+    evt.type = ptrace
+    and (evt.arg.request in (PTRACE_POKETEXT, PTRACE_POKEDATA, PTRACE_POKEUSER, PTRACE_SETREGS, PTRACE_SETFPREGS))
+    and not (trustworthy_exe and (
+        proc.name in (gdb, lldb, lldb-server, strace, ltrace, criu)
+        or proc.exepath in (/usr/bin/gdb, /usr/bin/lldb, /usr/bin/strace, /usr/bin/ltrace, /usr/sbin/criu)))
+  output: >
+    ptrace POKE/SETREGS into another process (possible code injection)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline request=%evt.arg.request target_pid=%evt.arg.pid user=%user.name)
+  priority: CRITICAL
+  tags: [host, process, mitre_defense_evasion, T1055.008, ptrace]
+
+# ---------------------------------------------------------------------------
+# T1055.002 — RWX mprotect flip (W^X violation)
+# ---------------------------------------------------------------------------
+# Flipping a region to PROT_READ|PROT_WRITE|PROT_EXEC simultaneously is the
+# textbook shellcode-execution / packed-payload-decryption pattern. Modern
+# binaries observe W^X (never both at once); RWX is mostly used by JITs
+# (Node, Chrome V8, Firefox SpiderMonkey, Java Hotspot, .NET, PyPy).
+#
+# We whitelist known JITs by exepath so a renamed attacker can't ride.
+- rule: Suspicious RWX Mprotect Flip
+  desc: mprotect with PROT_READ|PROT_WRITE|PROT_EXEC simultaneously (shellcode / packed-payload pattern)
+  condition: >
+    evt.type = mprotect
+    and evt.arg.prot contains "PROT_EXEC"
+    and evt.arg.prot contains "PROT_WRITE"
+    and not (trustworthy_exe and (
+        proc.exepath startswith "/opt/google/chrome/"
+        or proc.exepath startswith "/usr/lib/firefox/"
+        or proc.exepath startswith "/snap/firefox/"
+        or proc.exepath startswith "/snap/thunderbird/"
+        or proc.exepath startswith "/usr/share/code/"
+        or proc.exepath startswith "/usr/share/discord/"
+        or proc.exepath startswith "${HOME_DIR}/.vscode/"
+        or proc.exepath startswith "${HOME_DIR}/.local/share/claude/"
+        or proc.exepath startswith "/usr/lib/jvm/"
+        or proc.exepath in (/usr/bin/node, /usr/bin/python3, /usr/bin/python3.12, /usr/bin/python3.13, /usr/bin/julia, /usr/bin/lua, /usr/bin/luajit, /usr/bin/mono, /usr/bin/dotnet, /usr/bin/pypy3)
+        or proc.name in (chrome, Chrome_ChildIOT, firefox, code, node, java, dotnet, mono, pypy3, julia)
+        or proc.name startswith "Bun Pool"
+        or proc.exepath startswith "/snap/snapd/"))
+  output: >
+    Mprotect to RWX (possible shellcode or packer)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline prot=%evt.arg.prot addr=%evt.arg.addr user=%user.name pid=%proc.pid)
+  priority: WARNING
+  tags: [host, process, mitre_defense_evasion, T1055.002, mprotect]
+
+# ---------------------------------------------------------------------------
+# T1574.006 — LD_PRELOAD-based execution hijack
+# ---------------------------------------------------------------------------
+# An execve() carrying LD_PRELOAD in the env is rarely benign on a desktop.
+# Known legit users on this workstation (verified in audit logs):
+#   - snapd-desktop-integration uses bindtextdomain.so via LD_PRELOAD
+#   - snap desktop-launch wrappers re-exec helpers (mkdir, ln, ...) from
+#     /usr/bin while LD_PRELOAD is still set in the inherited env. The wrapper
+#     itself sits under /snap/, so we allow when an ancestor exepath does.
+#   - firmware-updater snap fires from a systemd timer
+#     (snap.firmware-updater.firmware-notifier.timer) every 3h and also from
+#     the panel whisker menu. Inside snap-confine's mount ns, the helpers
+#     /usr/bin/{ln,mkdir,dash} appear with is_exe_upper_layer=true so the
+#     trustworthy_exe gate above rejects them. The dedicated carve-out below
+#     uses SNAP_NAME=firmware-updater (set by snap-confine before ns entry,
+#     not forgeable from a user shell) plus a tight exepath/parent allowlist.
+#   - libfakeroot during dpkg postinst (only when running under dpkg)
+#   - libdebconfclient (apt/dpkg)
+#   - ssh-askpass via SUDO_ASKPASS (none observed in practice)
+- rule: LD_PRELOAD Execution
+  desc: Process exec'd with LD_PRELOAD environment variable set (library injection)
+  condition: >
+    spawned_process
+    and proc.env contains "LD_PRELOAD="
+    and not (trustworthy_exe and (
+        proc.exepath startswith "/snap/"
+        or proc.exepath startswith "/usr/lib/snapd/"
+        or proc.aexepath[1] startswith "/snap/"
+        or proc.aexepath[2] startswith "/snap/"
+        or proc.aname[1] in (dpkg, apt, apt-get)
+        or proc.aname[2] in (dpkg, apt, apt-get)
+        or proc.exepath = "/usr/bin/fakeroot"))
+    and not (
+        proc.env contains "SNAP_NAME=firmware-updater"
+        and proc.exepath in (/usr/bin/ln, /usr/bin/mkdir, /usr/bin/dash)
+        and (proc.pname in (desktop-launch, launch-firmware, sh, panel-1-whisker)
+             or proc.aname[1] = "snap.firmware-updat"))
+  output: >
+    Process exec'd with LD_PRELOAD set (possible library injection)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname env=%proc.env user=%user.name pid=%proc.pid)
+  priority: WARNING
+  tags: [host, process, mitre_persistence, T1574.006, ld_preload]
+
+# ---------------------------------------------------------------------------
+# T1106 — Suspicious BPF program load
+# ---------------------------------------------------------------------------
+# The bpf() syscall with cmd=BPF_PROG_LOAD installs a kernel-side eBPF
+# program. Legitimate users on this workstation: falco-modern-bpf,
+# libvirtd, systemd, NetworkManager, snap-confine, ebpf_exporter.
+# Anything else loading BPF is worth alerting on — eBPF rootkits exist.
+- rule: Unexpected BPF Program Load
+  desc: bpf(BPF_PROG_LOAD) called by a process not on the known-good list
+  condition: >
+    evt.type = bpf
+    and evt.arg.cmd = BPF_PROG_LOAD
+    and not (trustworthy_exe and (
+        proc.name in (falco, libvirtd, rpc-libvirtd, systemd, systemd-udevd, systemd-network, NetworkManager, snap-confine, ebpf_exporter, bpftool, tc, tracee, falcoctl)
+        or proc.exepath startswith "/usr/bin/falco"
+        or proc.exepath startswith "/usr/sbin/libvirtd"
+        or proc.exepath startswith "/usr/lib/systemd/"
+        or proc.exepath startswith "/usr/lib/snapd/"
+        or proc.exepath = "/usr/sbin/iptables"
+        or proc.exepath = "/usr/sbin/nft"))
+  output: >
+    Unexpected eBPF program load (possible eBPF rootkit / instrumentation)
+    (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline cmd=%evt.arg.cmd parent=%proc.pname user=%user.name pid=%proc.pid)
+  priority: CRITICAL
+  tags: [host, process, mitre_execution, T1106, bpf]

@@ -4,4 +4,4 @@ listenaddress: "127.0.0.1"
 # It is intentionally NOT stored here so this deployed file contains no secrets.
 # See apply-rules.sh and the README for setup.
 discord:
-  minimumpriority: "informational"    # forward everything info+ (verbose; bump to warning to quiet down)
+  minimumpriority: "warning"    # informational stays in /var/log/falco/alerts.json (forensic trail) but is not paged to Discord
