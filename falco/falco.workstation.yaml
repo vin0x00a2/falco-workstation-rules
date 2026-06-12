@@ -9,3 +9,19 @@
 append_output:
   - suggested_output: false
     extra_output: "exe=%proc.exepath parent=%proc.pname gparent=%proc.aname[2]"
+
+# Modern-eBPF ring-buffer tuning. Defaults (preset 4 = 1MB per buffer, one
+# buffer per 2 CPUs) drop syscalls under bursty workstation load — typically
+# during apt/dpkg upgrades or Chrome/VS Code startup. Drops produce
+# unresolvable alerts (proc.name=<NA>, uid=-1) because clone/fork events
+# are missed and subsequent syscalls can't be enriched.
+#
+# - buf_size_preset: 6 → 4MB per buffer (was 1MB).
+# - cpus_for_each_buffer: 1 → one buffer per CPU (was one per 2 CPUs).
+#
+# Memory cost: 8 CPUs × 4MB = 32MB. Acceptable on a 16GB workstation.
+engine:
+  kind: modern_ebpf
+  modern_ebpf:
+    buf_size_preset: 6
+    cpus_for_each_buffer: 1

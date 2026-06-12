@@ -54,6 +54,13 @@
       comps: [=, =, =, startswith]
       values:
         - [false, false, /usr/lib/systemd/systemd-executor, /etc/pam.d/]
+    # rkhunter daily scan greps /etc/shadow looking for empty-password entries.
+    # Reading /etc/shadow is exactly the rootkit hunter's job.
+    - name: rkhunter_shadow_scan
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, =]
+      values:
+        - [false, false, grep, rkhunter, /etc/shadow]
 
 # ---------------------------------------------------------------------------
 # Write below etc — administrative config edits
@@ -130,6 +137,15 @@
       comps: [=, =, =, startswith]
       values:
         - [false, false, trust, /etc/ssl/certs/adoptium/cacerts.]
+    # postfix postinst (under dpkg/debconf) seeds /etc/postfix/{main,master}.cf.proto
+    # from /usr/share/postfix templates during package install/upgrade.
+    # Chain: apt -> dpkg -> debconf frontend -> postfix.postins -> cp.
+    # Mirrored at INFORMATIONAL in 60-known-good-events.yaml.
+    - name: postfix_postinst_proto_seed
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, proc.pname, "proc.aname[3]", fd.name]
+      comps: [=, =, =, =, =, startswith]
+      values:
+        - [false, false, /usr/bin/cp, postfix.postins, dpkg, /etc/postfix/]
 
 # ---------------------------------------------------------------------------
 # Read ssh information — keyring daemon + tmpfiles cleanup
@@ -149,6 +165,16 @@
       comps: [=, =, =, =]
       values:
         - [false, false, /usr/bin/systemd-tmpfiles, /root/.ssh]
+    # AIDE daily integrity check (dailyaidecheck systemd timer) walks the
+    # whole tree as the unprivileged `_aide` user and stats ~/.ssh and
+    # /root/.ssh. Reading these is exactly the integrity tool's job.
+    # Suppressed here at WARNING; an INFORMATIONAL companion rule in
+    # 60-known-good-events.yaml fires on the same match for forensic recording.
+    - name: aide_daily_integrity_check
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, proc.pname, user.name]
+      comps: [=, =, =, =, =]
+      values:
+        - [false, false, /usr/bin/aide, dailyaidecheck, _aide]
 
 # ---------------------------------------------------------------------------
 # Write below root — VM filesystem & misc tmp files

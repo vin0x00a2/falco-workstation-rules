@@ -23,24 +23,37 @@
 # (e.g. ssh-agent, polkit-agent-helper-1, pkexec, /var/lib/libuuid).
 # We require chmod's exepath AND a dpkg ancestor to avoid trusting a renamed
 # attacker binary that happens to be parented by a process named "polkitd.postins".
+#
+# postfix postinst goes through debconf, so dpkg sits at aname[3] (chain:
+# dpkg -> frontend -> postfix.postins -> chmod|dpkg-statoverride). We allow
+# both /usr/bin/chmod and /usr/bin/dpkg-statoverride from the postfix postinst
+# when dpkg is somewhere in the ancestry.
 - macro: user_known_set_setuid_or_setgid_bit_conditions
   condition: >
     trustworthy_exe and (
         proc.name in (chrome, code, dpkg)
         or (proc.exepath = "/usr/bin/chmod"
             and proc.pname in (openssh-client., uuid-runtime.po, polkitd.postins, pkexec.postinst)
-            and proc.aname[2] = "dpkg"))
+            and proc.aname[2] = "dpkg")
+        or (proc.exepath in (/usr/bin/chmod, /usr/bin/dpkg-statoverride)
+            and proc.pname = "postfix.postins"
+            and (proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg" or proc.aname[4] = "dpkg")))
 
 # Known daemons that legitimately call setuid as non-root.
 # Excluded from the trust gate intentionally: this rule fires on syscall-level
 # setuid (not exec), so is_exe_from_memfd / is_exe_upper_layer can apply to
 # the *current* binary even for legitimate daemons in some edge cases. The
 # proc.exepath constraints below are the primary defense.
+#
+# rsyslogd drops privs to user `syslog` after start. capsh (in /usr/sbin/) is
+# used by aideinit to drop into the `_aide` user with selected caps for the
+# daily AIDE integrity check (dailyaidecheck systemd timer).
 - macro: user_known_non_sudo_setuid_conditions
   condition: >
     user.name=root
     or (proc.exepath in (/usr/sbin/lightdm, /usr/bin/freshclam,
-                         /usr/sbin/dnsmasq, /usr/sbin/chronyd))
+                         /usr/sbin/dnsmasq, /usr/sbin/chronyd,
+                         /usr/sbin/rsyslogd, /usr/sbin/capsh))
 
 # snap-confine and libvirtd legitimately change thread namespaces.
 - list: user_known_change_thread_namespace_binaries
@@ -55,7 +68,9 @@
   items: [falco, bpftool, systemd, snap-confine, libvirtd]
 
 # google-chrome cron.daily atomically replaces /etc/apt/sources.list.d/google-chrome.sources
-# via mv (write tmp + rename). Also covers `tee` writes to APT sources via sudo.
+# via mv (write tmp + rename). The temp-write step has proc.name="google-chrome"
+# (a /usr/bin/dash wrapper script) directly opening the .tmp file. Also covers
+# `tee` writes to APT sources via sudo.
 - macro: user_known_update_package_registry
   condition: >
     trustworthy_exe and (
@@ -76,12 +91,21 @@
 # `rm -f /usr/bin/code` from the VS Code package's postrm during apt upgrade.
 # proc.pname is the truncated "code.postrm". We require dpkg in the ancestry to
 # avoid whitelisting any rm of /usr/bin/code from a user shell.
+#
+# postfix.preinst removes /usr/sbin/postconf.postfix during install/upgrade
+# (chain: dpkg -> frontend -> preinst -> rm). The Modify binary dirs rule
+# matches on evt.arg.name/evt.arg.path (unlinkat/renameat target), not fd.name.
+# Suppressed at WARNING here; mirrored at INFORMATIONAL in 60-known-good-events.yaml.
 - macro: user_known_modify_bin_dir_activities
   condition: >
     trustworthy_exe
     and proc.exepath = "/usr/bin/rm"
-    and fd.name = "/usr/bin/code"
-    and (proc.pname = "code.postrm" or proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg")
+    and (
+        ((fd.name = "/usr/bin/code" or evt.arg.name = "/usr/bin/code" or evt.arg.path = "/usr/bin/code")
+         and (proc.pname = "code.postrm" or proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg"))
+        or ((evt.arg.name = "/usr/sbin/postconf.postfix" or evt.arg.path = "/usr/sbin/postconf.postfix")
+            and proc.pname = "preinst"
+            and (proc.aname[2] = "dpkg" or proc.aname[3] = "dpkg" or proc.aname[4] = "dpkg")))
 
 # Xorg truncates its own log on restart - not log tampering.
 - macro: allowed_clear_log_files

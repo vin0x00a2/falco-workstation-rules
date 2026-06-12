@@ -22,7 +22,8 @@
                 or proc.exepath startswith /usr/share/code/
                 or proc.exepath startswith ${HOME_DIR}/.vscode/extensions/anthropic.claude-code-
                 or (proc.pname in (claude, node) and proc.aname[2] = "claude")
-                or proc.name startswith "Bun Pool"))
+                or proc.name startswith "Bun Pool"
+                or (proc.exepath = "/usr/bin/aide" and proc.pname = "dailyaidecheck" and user.name = "_aide")))
   output: >
     Sensitive Claude Code config file accessed
     (file=%fd.name process=%proc.name exe=%proc.exepath cmdline=%proc.cmdline user=%user.name container=%container.name)
