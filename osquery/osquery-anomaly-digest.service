@@ -1,0 +1,15 @@
+[Unit]
+Description=Emit the weekly osquery Tier-2 anomaly digest to Discord
+Documentation=file:///usr/local/sbin/osquery-anomaly-forwarder.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/osquery-anomaly-forwarder.py --digest
+StandardOutput=journal
+StandardError=journal
+
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/osquery-anomaly-forwarder
+PrivateTmp=true
+NoNewPrivileges=true
