@@ -61,6 +61,25 @@
       comps: [=, =, =, =, =]
       values:
         - [false, false, grep, rkhunter, /etc/shadow]
+    # lynis hardening audit (lynis-monthly.timer) reads /etc/shadow and the PAM
+    # config to check password/auth policy. Gated on proc.pname=lynis so only
+    # lynis's own cat/grep children are trusted, and restricted to the specific
+    # auth files it audits. A companion INFORMATIONAL rule in
+    # 60-known-good-events.yaml records the same reads for the forensic trail.
+    # NOTE: lightdm and systemd-executor reading /etc/shadow are intentionally
+    # NOT excepted here — those stay at WARNING.
+    - name: lynis_auth_policy_audit
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, in, =, in]
+      values:
+        - [false, false, [cat, grep], lynis, [/etc/shadow, /etc/pam.conf]]
+    # lynis also greps individual files under /etc/pam.d/ (pname can be lynis or
+    # an intermediate bash), so match the directory prefix under pname=lynis.
+    - name: lynis_pam_d_audit
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]
+      comps: [=, =, in, =, startswith]
+      values:
+        - [false, false, [cat, grep], lynis, /etc/pam.d/]
 
 # ---------------------------------------------------------------------------
 # Write below etc — administrative config edits
@@ -104,6 +123,22 @@
       comps: [=, =, =, =, =]
       values:
         - [false, false, sh, google-chrome, /etc/apt/trusted.gpg.d/google-chrome.gpg]
+    # google-chrome cron.daily (run-parts -> sh -> anacron) re-adds its APT repo,
+    # writing /etc/apt/sources.list.d/google-chrome.sources via a temp-then-rename
+    # (the .NNNNNN.tmp files). Distinct code path from the /etc/default rewrite
+    # above: here proc.name=google-chrome (exepath /usr/bin/dash) under run-parts.
+    - name: chrome_cron_apt_source
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.exepath, proc.name, proc.pname, fd.name]
+      comps: [=, =, =, =, =, startswith]
+      values:
+        - [false, false, /usr/bin/dash, google-chrome, run-parts, /etc/apt/sources.list.d/google-chrome.sources]
+    # VS Code package postinst (apt -> dpkg -> debconf frontend -> code.postinst)
+    # writes /etc/apt/sources.list.d/vscode.sources to register Microsoft's repo.
+    - name: vscode_postinst_apt_source
+      fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, "proc.aname[3]", fd.name]
+      comps: [=, =, =, =, startswith]
+      values:
+        - [false, false, bash, dpkg, /etc/apt/sources.list.d/vscode.sources]
     # cp / install deploying falco rules and configs via sudo (apply-rules.sh).
     - name: admin_falco_rules_deploy
       fields: [proc.is_exe_from_memfd, proc.is_exe_upper_layer, proc.name, proc.pname, fd.name]

@@ -127,6 +127,13 @@
 #   - snap desktop-launch wrappers re-exec helpers (mkdir, ln, ...) from
 #     /usr/bin while LD_PRELOAD is still set in the inherited env. The wrapper
 #     itself sits under /snap/, so we allow when an ancestor exepath does.
+#     BUT the gnome-*/command-chain/desktop-launch variant loses ancestry —
+#     Falco reports proc.aexepath[1..2] as <NA> and SNAP_NAME is unset — so the
+#     "ancestor under /snap/" and firmware-updater carve-outs both miss it. The
+#     third carve-out below handles it by gating on the LD_PRELOAD value itself
+#     pointing into the read-only snap squashfs (LD_PRELOAD=:/snap/...), which
+#     an attacker cannot forge without writing inside /snap/<name>/, plus the
+#     trustworthy_exe gate and a coreutil exepath allowlist.
 #   - firmware-updater snap fires from a systemd timer
 #     (snap.firmware-updater.firmware-notifier.timer) every 3h and also from
 #     the panel whisker menu. Inside snap-confine's mount ns, the helpers
@@ -155,6 +162,11 @@
         and proc.exepath in (/usr/bin/ln, /usr/bin/mkdir, /usr/bin/dash)
         and (proc.pname in (desktop-launch, launch-firmware, sh, panel-1-whisker)
              or proc.aname[1] = "snap.firmware-updat"))
+    and not (
+        trustworthy_exe
+        and proc.pname = "desktop-launch"
+        and proc.env contains "LD_PRELOAD=:/snap/"
+        and proc.exepath in (/usr/bin/ln, /usr/bin/ls, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/cp, /usr/bin/md5sum, /usr/bin/sed, /usr/bin/touch, /usr/bin/realpath))
   output: >
     Process exec'd with LD_PRELOAD set (possible library injection)
     (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname env=%proc.env user=%user.name pid=%proc.pid)

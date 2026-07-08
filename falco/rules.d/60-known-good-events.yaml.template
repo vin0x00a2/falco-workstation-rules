@@ -57,6 +57,29 @@
   tags: [host, filesystem, rkhunter, known_good]
 
 # ---------------------------------------------------------------------------
+# lynis auth-policy audit
+# ---------------------------------------------------------------------------
+# Mirrors the suppression of: Read sensitive file untrusted when lynis
+# (lynis-monthly.timer) reads /etc/shadow and PAM config to audit password
+# and authentication policy. Reading these is exactly the audit tool's job;
+# recorded here for the forensic trail.
+- rule: lynis Auth Policy Audit (informational)
+  desc: lynis hardening audit read /etc/shadow or PAM config
+  condition: >
+    (evt.type in (open, openat, openat2))
+    and evt.is_open_read = true
+    and trustworthy_exe
+    and proc.name in (cat, grep)
+    and proc.pname = "lynis"
+    and (fd.name in (/etc/shadow, /etc/pam.conf)
+         or fd.name startswith "/etc/pam.d/")
+  output: >
+    lynis audit read auth file
+    (file=%fd.name proc=%proc.name cmdline=%proc.cmdline user=%user.name)
+  priority: INFORMATIONAL
+  tags: [host, filesystem, lynis, known_good]
+
+# ---------------------------------------------------------------------------
 # Postfix postinst (package install/upgrade)
 # ---------------------------------------------------------------------------
 # Mirrors the suppression of: Set Setuid or Setgid bit, Write below etc,
@@ -90,8 +113,12 @@
 # Snap desktop-launch LD_PRELOAD helpers
 # ---------------------------------------------------------------------------
 # Mirrors the suppression of: LD_PRELOAD Execution when /usr/bin helpers are
-# spawned by a snap's desktop-launch wrapper (which sits under /snap/) with
-# bindtextdomain.so still in the env.
+# spawned by a snap's desktop-launch wrapper with bindtextdomain.so still in
+# the env. Two shapes are covered:
+#   (a) snap ancestry resolves — proc.aexepath[1|2] is under /snap/.
+#   (b) ancestry comes back <NA> (the gnome-*/command-chain/desktop-launch
+#       case) — match instead on the LD_PRELOAD value pointing into /snap/,
+#       exactly mirroring the carve-out in 50-memory-injection.yaml.
 - rule: Snap Desktop-Launch Helper Exec (informational)
   desc: Helper exec'd from a snap wrapper with LD_PRELOAD inherited from the snap env
   condition: >
@@ -100,7 +127,11 @@
     and trustworthy_exe
     and not proc.exepath startswith "/snap/"
     and not proc.exepath startswith "/usr/lib/snapd/"
-    and (proc.aexepath[1] startswith "/snap/" or proc.aexepath[2] startswith "/snap/")
+    and (proc.aexepath[1] startswith "/snap/"
+         or proc.aexepath[2] startswith "/snap/"
+         or (proc.pname = "desktop-launch"
+             and proc.env contains "LD_PRELOAD=:/snap/"
+             and proc.exepath in (/usr/bin/ln, /usr/bin/ls, /usr/bin/mkdir, /usr/bin/rm, /usr/bin/cp, /usr/bin/md5sum, /usr/bin/sed, /usr/bin/touch, /usr/bin/realpath)))
   output: >
     Snap helper exec with inherited LD_PRELOAD
     (proc=%proc.name exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname user=%user.name)
