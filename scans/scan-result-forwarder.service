@@ -1,0 +1,18 @@
+[Unit]
+Description=Evaluate security-scan results and page Discord on new detections
+Documentation=file:///usr/local/sbin/scan-result-forwarder.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/scan-result-forwarder.py --check
+StandardOutput=journal
+StandardError=journal
+
+# Hardening. Needs to read the root-only scan logs + journal and exec
+# discord-notify.sh (which reads /etc/falco-secrets.env).
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/var/log/security-scans /var/log/rkhunter.log
+ReadWritePaths=/var/lib/scan-result-forwarder
+PrivateTmp=true
+NoNewPrivileges=true

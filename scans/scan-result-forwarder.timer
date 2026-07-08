@@ -1,0 +1,16 @@
+[Unit]
+Description=Check security-scan results a few times a day
+Documentation=file:///usr/local/sbin/scan-result-forwarder.py
+
+[Timer]
+# The scanners run on their own schedules (clamdscan/trivy weekly, rkhunter/
+# chkrootkit daily, yara nightly, lynis monthly). Poll their results a few
+# times a day so a fresh detection surfaces within hours, and catch a
+# failed-to-run scan promptly. Diff/baseline logic makes repeated checks cheap
+# and idempotent — nothing re-pages until state actually changes.
+OnCalendar=*-*-* 08,13,20:15:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
