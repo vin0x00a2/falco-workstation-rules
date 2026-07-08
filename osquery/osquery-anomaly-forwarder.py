@@ -331,7 +331,13 @@ def run_follow():
     while True:
         with open(RESULTS_LOG, errors="replace") as f:
             f.seek(offset)
-            for line in f:
+            # Use readline() (not `for line in f`) so we can call f.tell():
+            # iterating a file object with for-in disables tell() due to the
+            # read-ahead buffer, which raised OSError and crash-looped the unit.
+            while True:
+                line = f.readline()
+                if not line:
+                    break  # EOF
                 if not line.endswith("\n"):
                     break  # partial line; wait for the writer to finish it
                 offset = f.tell()
